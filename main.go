@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"log"
 	"net"
@@ -97,6 +99,11 @@ func gateway(c config, socket, password string) (http.Handler, error) {
 	proxy := httputil.ReverseProxy{Transport: &http.Transport{ResponseHeaderTimeout: 90 * time.Second, DialContext: (&net.Dialer{Timeout: 8 * time.Second}).DialContext}, ErrorLog: quiet, FlushInterval: -1, Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(target)
 		p.Out.Host = c.Host
+		if p.In.URL.Path == "/" || p.In.URL.Path == "/site.webmanifest" || strings.Contains(p.In.Header.Get("Accept"), "text/html") || p.In.Header.Get("Sec-Fetch-Dest") == "document" {
+			p.Out.Header.Set("Accept-Encoding", "identity")
+			p.Out.Header.Del("If-None-Match")
+			p.Out.Header.Del("If-Modified-Since")
+		}
 		p.Out.Header.Del("Cookie")
 		p.Out.Header.Del("Proxy-Authorization")
 		p.Out.SetBasicAuth("opencode", password)
@@ -110,7 +117,7 @@ func gateway(c config, socket, password string) (http.Handler, error) {
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
-		return nil
+		return brand(resp, name)
 	}}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		peer, e := netip.ParseAddrPort(r.RemoteAddr)
@@ -122,8 +129,90 @@ func gateway(c config, socket, password string) (http.Handler, error) {
 			http.Error(w, "Backend identity unavailable", 502)
 			return
 		}
+		if r.Method == "GET" && r.URL.Path == "/tailgate-title.js" {
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			io.WriteString(w, titleJS)
+			return
+		}
 		proxy.ServeHTTP(w, r)
 	}), nil
+}
+
+// OpenCode replaces its preload title during hydration and on session changes.
+// Serve this script from the same origin to preserve the upstream CSP.
+const titleJS = `(() => {
+  const prefix = location.hostname.split('.')[0] + ' - ';
+  function update() {
+    const title = document.querySelector('head > title');
+    if (title && title.textContent && !title.textContent.startsWith(prefix)) {
+      title.textContent = prefix + title.textContent;
+    }
+  }
+  new MutationObserver(update).observe(document.head, {childList:true, subtree:true, characterData:true});
+  update();
+})();`
+
+func brand(resp *http.Response, name string) error {
+	r, h := resp.Request, resp.Header
+	if r.Method != "GET" || resp.StatusCode != 200 || h.Get("Content-Encoding") != "" || h.Values("Content-Disposition") != nil {
+		return nil
+	}
+	typ, _, _ := strings.Cut(h.Get("Content-Type"), ";")
+	manifest := r.URL.Path == "/site.webmanifest" && (typ == "application/manifest+json" || typ == "application/json")
+	if !manifest && typ != "text/html" {
+		return nil
+	}
+	const limit = 1 << 20
+	if resp.ContentLength > limit {
+		return nil
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > limit {
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(b), resp.Body), resp.Body}
+		return nil
+	}
+	resp.Body.Close()
+	label, _, _ := strings.Cut(name, ".")
+	app := label + " - OpenCode"
+	if manifest {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(b, &m) == nil && m != nil {
+			title, _ := json.Marshal(app)
+			m["name"] = title
+			m["short_name"] = title
+			b, err = json.Marshal(m)
+			if err != nil {
+				return err
+			}
+		}
+	} else {
+		before, rest, opened := bytes.Cut(b, []byte("<head>"))
+		head, after, closed := bytes.Cut(rest, []byte("</head>"))
+		title := []byte(`<title data-sm>OpenCode</title>`)
+		link := []byte(`<link rel="manifest" href="/site.webmanifest"`)
+		if !opened || !closed || !bytes.Contains(head, title) || !bytes.Contains(head, link) {
+			resp.Body = io.NopCloser(bytes.NewReader(b))
+			return nil
+		}
+		head = bytes.Replace(head, title, []byte("<title data-sm>"+html.EscapeString(app)+"</title>"), 1)
+		script := []byte(`<script defer src="/tailgate-title.js"></script></head>`)
+		b = bytes.Join([][]byte{before, []byte("<head>"), head, script, after}, nil)
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(b))
+	resp.ContentLength = int64(len(b))
+	h.Set("Content-Length", strconv.Itoa(len(b)))
+	h.Del("ETag")
+	h.Del("Last-Modified")
+	h.Del("Accept-Ranges")
+	return nil
 }
 
 func main() {

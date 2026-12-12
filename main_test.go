@@ -2,13 +2,89 @@ package main
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestWebAppName(t *testing.T) {
+	for _, x := range []struct{ path, kind, body string }{
+		{"/", "text/html; charset=utf-8", `<head><title data-sm>OpenCode</title><link rel="manifest" href="/site.webmanifest" crossorigin="use-credentials" /></head>`},
+		{"/site.webmanifest", "application/manifest+json", `{"name":"OpenCode","short_name":"OpenCode","id":"/","start_url":"/"}`},
+		{"/api/info", "application/json", `{"name":"OpenCode"}`},
+	} {
+		r := httptest.NewRequest("GET", x.path, nil)
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", x.kind)
+		w.Header().Set("ETag", "old")
+		io.WriteString(w, x.body)
+		resp := w.Result()
+		resp.Request = r
+		if err := brand(resp, "studio.example.test"); err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		switch x.path {
+		case "/":
+			if !strings.Contains(string(b), `<title data-sm>studio - OpenCode</title>`) || !strings.Contains(string(b), `/tailgate-title.js`) {
+				t.Fatal(string(b))
+			}
+		case "/site.webmanifest":
+			var m map[string]string
+			if json.Unmarshal(b, &m) != nil || m["name"] != "studio - OpenCode" || m["short_name"] != m["name"] || m["id"] != "/" || m["start_url"] != "/" {
+				t.Fatal(string(b))
+			}
+		default:
+			if string(b) != x.body {
+				t.Fatal("API changed")
+			}
+			continue
+		}
+		if resp.Header.Get("ETag") != "" || resp.ContentLength != int64(len(b)) {
+			t.Fatal("stale headers")
+		}
+	}
+}
+
+func TestBrandPreservesHTML(t *testing.T) {
+	const title = `<title data-sm>OpenCode</title>`
+	const link = `<link rel="manifest" href="/site.webmanifest">`
+	for _, x := range []struct{ name, body, disposition string }{
+		{"unrelated", `<head><title>Other</title></head>`, ""},
+		{"plain title", `<head><title>OpenCode</title>` + link + `</head>`, ""},
+		{"path only", `<head>` + title + `<script>"/site.webmanifest"</script></head>`, ""},
+		{"outside head", `<head>` + title + `</head><body>` + link + `</body>`, ""},
+		{"attachment", `<head>` + title + link + `</head>`, "attachment"},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("ETag", "old")
+			w.Header().Set("Accept-Ranges", "bytes")
+			if x.disposition != "" {
+				w.Header().Set("Content-Disposition", x.disposition)
+			}
+			io.WriteString(w, x.body)
+			resp := w.Result()
+			resp.Request = httptest.NewRequest("GET", "/", nil)
+			headers, length := resp.Header.Clone(), resp.ContentLength
+			if err := brand(resp, "studio.example.test"); err != nil {
+				t.Fatal(err)
+			}
+			b, err := io.ReadAll(resp.Body)
+			if err != nil || string(b) != x.body || resp.ContentLength != length || !reflect.DeepEqual(resp.Header, headers) {
+				t.Fatalf("unexpected response: %q %v length=%d err=%v", b, resp.Header, resp.ContentLength, err)
+			}
+		})
+	}
+}
 
 func TestGateway(t *testing.T) {
 	var hits int
