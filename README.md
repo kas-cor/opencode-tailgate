@@ -105,6 +105,8 @@ Start with [config.example.json](config.example.json) for a remote backend. For 
 
 ## Operations
 
+Tailgate prefixes browser and installed app names with the gateway's first DNS label. OpenCode's offline cache expects the original HTML and manifest checksums, so Tailgate serves a network-only service worker instead. Reopen or reload older tabs after the worker updates. Installed shortcuts may retain their old name until the browser updates the app.
+
 - Config, password and TLS files load at startup. After changing them, run `docker compose up -d --force-recreate`. This also closes existing streams. Manage certificate renewal on the host and recreate after renewal; this image **does not renew certificates**. Recreate if `tailscaled` replaces the socket. To stop, use `docker compose down`.
 - To revoke access, remove the stable ID and recreate immediately. Also revoke lost devices in Tailscale. Review the ID after re-enrollment. Long-running WebSockets and SSE streams authenticate when opened, not on every frame.
 

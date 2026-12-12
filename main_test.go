@@ -135,6 +135,21 @@ func TestGateway(t *testing.T) {
 			t.Fatalf("got %d want %d", w.Code, want)
 		}
 	}
+	for _, path := range []string{"/sw.js", "/tailgate-title.js"} {
+		for ip, want := range map[string]int{"100.64.0.1": 200, "100.64.0.2": 403} {
+			r := httptest.NewRequest("GET", path, nil)
+			r.Host, r.RemoteAddr = c.Host, ip+":1234"
+			r.TLS = &tls.ConnectionState{ServerName: "demo.example"}
+			w := httptest.NewRecorder()
+			gate.ServeHTTP(w, r)
+			if w.Code != want || want == 200 && w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s: status %d, want %d", path, w.Code, want)
+			}
+			if path == "/sw.js" && want == 200 && !strings.Contains(w.Body.String(), "skipWaiting") {
+				t.Fatal("stale worker not superseded")
+			}
+		}
+	}
 	check("100.64.0.1", "same-origin", "", 204)
 	check("100.64.0.2", "same-origin", "", 403)
 	check("100.64.0.1", "cross-site", "", 403)

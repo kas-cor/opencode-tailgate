@@ -129,16 +129,26 @@ func gateway(c config, socket, password string) (http.Handler, error) {
 			http.Error(w, "Backend identity unavailable", 502)
 			return
 		}
-		if r.Method == "GET" && r.URL.Path == "/tailgate-title.js" {
+		if r.Method == "GET" && (r.URL.Path == "/tailgate-title.js" || r.URL.Path == "/sw.js") {
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
-			io.WriteString(w, titleJS)
+			if r.URL.Path == "/sw.js" {
+				io.WriteString(w, networkWorker)
+			} else {
+				io.WriteString(w, titleJS)
+			}
 			return
 		}
 		proxy.ServeHTTP(w, r)
 	}), nil
 }
+
+// Workbox pins the original HTML and manifest by integrity hash. Replace its
+// registration at the same URL so old installs stop serving the unbranded
+// shell. No fetch handler: use the network without clearing any user data.
+const networkWorker = `self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
+self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));`
 
 // OpenCode replaces its preload title during hydration and on session changes.
 // Serve this script from the same origin to preserve the upstream CSP.
