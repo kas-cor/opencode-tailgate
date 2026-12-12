@@ -1,0 +1,10 @@
+*
+!/.gitignore
+!/.dockerignore
+!/go.mod
+!/main.go
+!/main_test.go
+!/Dockerfile
+!/compose.yaml
+!/config.example.json
+!/README.md

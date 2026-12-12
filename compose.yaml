@@ -1,0 +1,24 @@
+services:
+  gateway:
+    build: .
+    network_mode: host
+    restart: unless-stopped
+    user: "${GATE_UID:-65532}:${GATE_GID:-65532}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ulimits:
+      core: 0
+    volumes:
+      - type: bind
+        source: ${GATE_DIR:-./private}
+        target: /private
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TS_SOCKET:-/var/run/tailscale/tailscaled.sock}
+        target: /run/tailscaled.sock
+        read_only: true
+        bind:
+          create_host_path: false

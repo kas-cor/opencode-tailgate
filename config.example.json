@@ -1,0 +1,7 @@
+{
+  "host": "gateway.example.ts.net:8443",
+  "listen": ["100.64.0.10"],
+  "upstream": "http://100.64.0.20:4096",
+  "backend_id": "replace-with-backend-stable-id",
+  "devices": ["replace-with-laptop-stable-id", "replace-with-phone-stable-id"]
+}
